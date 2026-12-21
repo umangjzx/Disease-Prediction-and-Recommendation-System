@@ -1,5 +1,5 @@
 # Disease Prediction and Recommendation System
-# Complete implementation with Flask, ML models, and SHAP explainability
+# Complete implementation with FastAPI, ML models, and SHAP explainability
 
 import pandas as pd
 import numpy as np
@@ -11,7 +11,11 @@ from sklearn.metrics import accuracy_score, classification_report, confusion_mat
 from sklearn.preprocessing import LabelEncoder
 import pickle
 import shap
-from flask import Flask, request, jsonify, render_template_string
+from contextlib import asynccontextmanager
+from fastapi import FastAPI
+from fastapi.responses import HTMLResponse, JSONResponse
+from pydantic import BaseModel, Field
+import uvicorn
 import psycopg2
 from psycopg2.extras import RealDictCursor
 import os
@@ -409,7 +413,6 @@ class DiseasePredictor:
 # 3. FLASK WEB APPLICATION
 # ================================
 
-app = Flask(__name__)
 
 # Database configuration comes from the environment (see .env.example).
 # PostgreSQL is optional: without it the app runs in in-memory mode.
@@ -435,6 +438,27 @@ if os.environ.get('DB_ENABLED', '1') == '1':
 
 predictor = DiseasePredictor()
 triage_agent = TriageAgent(predictor)
+MODEL_PATH = 'disease_model.pkl'
+
+
+def ensure_model():
+    """Load the saved model, or train and save one on first start."""
+    if predictor.best_model is not None:
+        return
+    if os.path.exists(MODEL_PATH):
+        predictor.load_model(MODEL_PATH)
+    else:
+        predictor.train_models()
+        predictor.save_model(MODEL_PATH)
+
+
+@asynccontextmanager
+async def lifespan(_app):
+    ensure_model()
+    yield
+
+
+app = FastAPI(title="Disease Prediction & Triage API", version="2.0.0", lifespan=lifespan)
 
 # HTML Template
 HTML_TEMPLATE = """
@@ -773,147 +797,160 @@ HTML_TEMPLATE = """
 </html>
 """
 
-@app.route('/')
-def index():
-    return render_template_string(HTML_TEMPLATE)
+class PredictRequest(BaseModel):
+    symptoms: list[str] = Field(default_factory=list)
 
-@app.route('/predict', methods=['POST'])
-def predict():
+
+class ChatMessage(BaseModel):
+    role: str
+    content: str
+
+
+class ChatRequest(BaseModel):
+    messages: list[ChatMessage] = Field(default_factory=list)
+
+
+def _error(message, status):
+    return JSONResponse({'success': False, 'error': message}, status_code=status)
+
+
+def _fetch_treatments(disease):
+    """Treatments from PostgreSQL when it is available, otherwise an empty list."""
+    if not db_manager:
+        return []
     try:
-        data = request.get_json()
-        symptoms = data.get('symptoms', [])
-        
-        if not symptoms:
-            return jsonify({'success': False, 'error': 'No symptoms provided'})
-        
-        # Make prediction
-        disease, confidence = predictor.predict_disease(symptoms)
-        
-        # Get explanation
-        explanation = predictor.get_explanation(symptoms)
-        
-        # Get treatments from database
-        treatments = []
-        if db_manager:
-            try:
-                conn = db_manager.get_connection()
-                cursor = conn.cursor(cursor_factory=RealDictCursor)
-                
-                cursor.execute("""
-                    SELECT t.treatment_type, t.treatment_description, t.dosage, t.duration
-                    FROM treatments t
-                    JOIN diseases d ON t.disease_id = d.id
-                    WHERE d.disease_name = %s
-                """, (disease,))
-                
-                treatments = cursor.fetchall()
-                cursor.close()
-                conn.close()
-            except Exception as e:
-                print(f"Error fetching treatments: {e}")
-        
-        # Store prediction (if database available)
-        if db_manager:
-            try:
-                conn = db_manager.get_connection()
-                cursor = conn.cursor()
-                
-                cursor.execute("""
-                    INSERT INTO patient_records (patient_id, symptoms, predicted_disease, confidence_score)
-                    VALUES (%s, %s, %s, %s)
-                """, ('anonymous', symptoms, disease, float(confidence)))
-                
-                conn.commit()
-                cursor.close()
-                conn.close()
-            except Exception as e:
-                print(f"Error storing prediction: {e}")
-        
-        return jsonify({
+        conn = db_manager.get_connection()
+        cursor = conn.cursor(cursor_factory=RealDictCursor)
+        cursor.execute("""
+            SELECT t.treatment_type, t.treatment_description, t.dosage, t.duration
+            FROM treatments t
+            JOIN diseases d ON t.disease_id = d.id
+            WHERE d.disease_name = %s
+        """, (disease,))
+        treatments = cursor.fetchall()
+        cursor.close()
+        conn.close()
+        return treatments
+    except Exception as e:
+        print(f"Error fetching treatments: {e}")
+        return []
+
+
+def _store_prediction(symptoms, disease, confidence):
+    if not db_manager:
+        return
+    try:
+        conn = db_manager.get_connection()
+        cursor = conn.cursor()
+        cursor.execute("""
+            INSERT INTO patient_records (patient_id, symptoms, predicted_disease, confidence_score)
+            VALUES (%s, %s, %s, %s)
+        """, ('anonymous', symptoms, disease, float(confidence)))
+        conn.commit()
+        cursor.close()
+        conn.close()
+    except Exception as e:
+        print(f"Error storing prediction: {e}")
+
+
+@app.get('/', response_class=HTMLResponse, include_in_schema=False)
+def index():
+    return HTML_TEMPLATE
+
+
+# Plain `def` endpoints run in FastAPI's threadpool, so blocking sklearn/SHAP/DB calls
+# do not stall the event loop.
+@app.post('/predict')
+def predict(body: PredictRequest):
+    if not body.symptoms:
+        return _error('No symptoms provided', 400)
+    if predictor.best_model is None:
+        return _error('Model not trained yet', 503)
+    try:
+        disease, confidence = predictor.predict_disease(body.symptoms)
+        explanation = predictor.get_explanation(body.symptoms)
+        treatments = _fetch_treatments(disease)
+        _store_prediction(body.symptoms, disease, confidence)
+        return {
             'success': True,
             'disease': disease,
             'confidence': float(confidence),
             'explanation': explanation,
             'treatments': treatments
-        })
-        
+        }
     except Exception as e:
-        return jsonify({'success': False, 'error': str(e)})
+        return _error(str(e), 500)
 
-@app.route('/agent/chat', methods=['POST'])
-def agent_chat():
+
+@app.post('/agent/chat')
+def agent_chat(body: ChatRequest):
     """Agentic symptom triage. Body: {"messages": [{"role": "user", "content": "..."}]}"""
-    data = request.get_json(silent=True) or {}
     if predictor.best_model is None:
-        return jsonify({'success': False, 'error': 'Model not trained yet'}), 503
+        return _error('Model not trained yet', 503)
     try:
-        result = triage_agent.chat(data.get('messages', []))
+        result = triage_agent.chat([m.model_dump() for m in body.messages])
     except ValueError as e:
-        return jsonify({'success': False, 'error': str(e)}), 400
-    return jsonify({'success': True, **result.to_dict()})
+        return _error(str(e), 400)
+    return {'success': True, **result.to_dict()}
 
-@app.route('/agent/status', methods=['GET'])
+
+@app.get('/agent/status')
 def agent_status():
     cfg = triage_agent.llm_config
-    return jsonify({'success': True, 'mode': f'llm:{cfg.model}' if cfg else 'offline'})
+    return {'success': True, 'mode': f'llm:{cfg.model}' if cfg else 'offline'}
 
-@app.route('/train', methods=['POST'])
+
+@app.post('/train')
 def train_model():
     """Train the ML models"""
     try:
         results = predictor.train_models()
-        
-        # Save the trained model
-        predictor.save_model('disease_model.pkl')
-        
-        return jsonify({
+        predictor.save_model(MODEL_PATH)
+        return {
             'success': True,
             'message': 'Model trained successfully',
             'results': results,
             'best_model': predictor.best_model_name
-        })
+        }
     except Exception as e:
-        return jsonify({'success': False, 'error': str(e)})
+        return _error(str(e), 500)
 
-@app.route('/stats', methods=['GET'])
+
+@app.get('/stats')
 def get_stats():
     """Get prediction statistics"""
     if not db_manager:
-        return jsonify({'success': False, 'error': 'Database not available'})
-    
+        return _error('Database not available', 503)
     try:
         conn = db_manager.get_connection()
         cursor = conn.cursor(cursor_factory=RealDictCursor)
-        
-        # Total predictions
         cursor.execute("SELECT COUNT(*) as total FROM patient_records")
         total_predictions = cursor.fetchone()['total']
-        
-        # Disease distribution
         cursor.execute("""
-            SELECT predicted_disease, COUNT(*) as count 
-            FROM patient_records 
-            GROUP BY predicted_disease 
+            SELECT predicted_disease, COUNT(*) as count
+            FROM patient_records
+            GROUP BY predicted_disease
             ORDER BY count DESC
         """)
         disease_stats = cursor.fetchall()
-        
-        # Average confidence
         cursor.execute("SELECT AVG(confidence_score) as avg_confidence FROM patient_records")
         avg_confidence = cursor.fetchone()['avg_confidence']
-        
         cursor.close()
         conn.close()
-        
-        return jsonify({
+        return {
             'success': True,
             'total_predictions': total_predictions,
             'disease_distribution': disease_stats,
             'average_confidence': float(avg_confidence) if avg_confidence else 0
-        })
-        
+        }
     except Exception as e:
-        return jsonify({'success': False, 'error': str(e)})
+        return _error(str(e), 500)
+
+
+def serve():
+    """Run the API with uvicorn. HOST / PORT / DEBUG come from the environment."""
+    uvicorn.run(app, host=os.environ.get('HOST', '127.0.0.1'), port=int(os.environ.get('PORT', '5000')),
+                log_level='debug' if os.environ.get('DEBUG') == '1' else 'info')
 
 # ================================
 # 4. COMMAND LINE INTERFACE
@@ -1066,7 +1103,7 @@ if __name__ == "__main__":
             
             print("Starting web server...")
             print("Access the application at: http://localhost:5000")
-            app.run(debug=os.environ.get('FLASK_DEBUG') == '1', host=os.environ.get('HOST', '127.0.0.1'), port=int(os.environ.get('PORT', '5000')))
+            serve()
         else:
             print("Usage:")
             print("  python disease_prediction.py train  # Train model only")
@@ -1089,9 +1126,9 @@ if __name__ == "__main__":
         print("Starting web server...")
         print("📱 Access at: http://localhost:5000")
         print("🔬 API endpoints:")
-        print("  POST /predict - Make disease prediction")
+        print("  POST /predict - Make disease prediction (interactive docs at /docs)")
         print("  POST /train   - Retrain model")
         print("  GET  /stats   - Get prediction statistics")
         print("\nOptional: set DB_* env vars for PostgreSQL, LLM_* for the agent (see .env.example)")
         
-        app.run(debug=os.environ.get('FLASK_DEBUG') == '1', host=os.environ.get('HOST', '127.0.0.1'), port=int(os.environ.get('PORT', '5000')))
+        serve()

@@ -1,7 +1,8 @@
 # requirements.txt
 # Minimum versions; the old exact pins (numpy 1.24, pandas 2.0, ...) have no
 # wheels for current Python. Tested with Python 3.12.
-flask>=3.0
+fastapi>=0.115
+uvicorn[standard]>=0.30
 scikit-learn>=1.4
 pandas>=2.2
 numpy>=1.26

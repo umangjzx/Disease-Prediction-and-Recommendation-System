@@ -6,7 +6,7 @@
 
 ## 📌 Overview
 
-This project leverages **machine learning** and **NLP** techniques to predict probable diseases based on user symptoms and provides actionable health suggestions. Designed with **Flask**, **Tailwind CSS**, and **scikit-learn**, it offers a user-friendly interface for fast and reliable diagnosis support.
+This project leverages **machine learning** and **NLP** techniques to predict probable diseases based on user symptoms and provides actionable health suggestions. Designed with **FastAPI**, **Tailwind CSS**, and **scikit-learn**, it offers a user-friendly interface for fast and reliable diagnosis support.
 
 ---
 
@@ -17,7 +17,7 @@ This project leverages **machine learning** and **NLP** techniques to predict pr
 - 🔎 Symptom-based input with intelligent suggestions
 - 📋 Dynamic health recommendations
 - 📱 Responsive & modern UI with Tailwind CSS
-- 🔐 Secure and efficient backend (Python + Flask)
+- 🔐 Secure and efficient backend (Python + FastAPI)
 - 💾 Model loading from `.pkl` for fast predictions
 
 ---
@@ -27,11 +27,11 @@ This project leverages **machine learning** and **NLP** techniques to predict pr
 | Category        | Technologies Used                                   |
 |-----------------|-----------------------------------------------------|
 | **Frontend**    | HTML, Tailwind CSS, JavaScript                      |
-| **Backend**     | Python, Flask                                       |
+| **Backend**     | Python, FastAPI + uvicorn                           |
 | **ML Model**    | Scikit-learn, Pandas, NumPy                         |
 | **Visualization**| Matplotlib, Seaborn                                |
 | **Database (Optional)** | SQLite / PostgreSQL                         |
-| **Deployment Ready** | GitHub + Flask Setup                           |
+| **Deployment Ready** | GitHub + Docker + CI                             |
 
 ---
 
@@ -83,4 +83,4 @@ python -m pytest                # 11 tests, no database or API key needed
 docker build -t disease-prediction . && docker run -p 5000:5000 disease-prediction
 ```
 
-The server now binds to `127.0.0.1` with Flask debug **off** by default (set `HOST` / `FLASK_DEBUG` to change). Database credentials come from `DB_*` environment variables instead of source code. CI runs the tests on every push.
+The API is now built on **FastAPI** (was Flask) and served by uvicorn: typed request models, automatic interactive docs at **`/docs`**, and blocking ML/DB work runs in a threadpool. It binds to `127.0.0.1` by default (set `HOST` / `PORT` / `DEBUG` to change). Database credentials come from `DB_*` environment variables instead of source code. CI runs the tests on every push.

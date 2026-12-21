@@ -1,5 +1,7 @@
 import json
 
+from fastapi.testclient import TestClient
+
 from triage_agent import (DISCLAIMER, LLMConfig, TriageAgent, check_red_flags,
                           extract_symptoms)
 
@@ -82,14 +84,14 @@ def test_llm_config_needs_key_for_hosted_providers(monkeypatch):
     assert LLMConfig.from_env().base_url.startswith("http://localhost")
 
 
-def test_flask_agent_endpoint(trained):
-    client = trained.app.test_client()
+def test_fastapi_agent_endpoint(trained):
+    client = TestClient(trained.app)
     ok = client.post("/agent/chat", json={"messages": [
         {"role": "user", "content": "fever, cough, sore throat, runny nose"}]})
-    assert ok.status_code == 200 and ok.get_json()["top_conditions"]
+    assert ok.status_code == 200 and ok.json()["top_conditions"]
     bad = client.post("/agent/chat", json={"messages": []})
     assert bad.status_code == 400
-    assert client.get("/agent/status").get_json()["mode"] == "offline"
+    assert client.get("/agent/status").json()["mode"] == "offline"
 
 
 def test_saved_model_roundtrip_restores_explainer(trained, tmp_path):
