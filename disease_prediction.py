@@ -17,6 +17,7 @@ from psycopg2.extras import RealDictCursor
 import os
 from datetime import datetime
 import warnings
+from triage_agent import TriageAgent
 warnings.filterwarnings('ignore')
 
 # ================================
@@ -378,6 +379,31 @@ class DiseasePredictor:
         self.best_model_name = model_data['best_model_name']
         self.label_encoder = model_data['label_encoder']
         self.symptom_columns = model_data['symptom_columns']
+        self._rebuild_explainer()
+
+    def _rebuild_explainer(self):
+        """SHAP explainers are not pickled, so rebuild one after loading a saved model."""
+        try:
+            background = self.generate_synthetic_data(300)[self.symptom_columns]
+            if self.best_model_name == 'decision_tree':
+                self.explainer = shap.TreeExplainer(self.best_model)
+            else:
+                self.explainer = shap.KernelExplainer(self.best_model.predict_proba, background.sample(50, random_state=0))
+        except Exception as e:
+            print(f"Could not rebuild SHAP explainer: {e}")
+            self.explainer = None
+
+    def predict_top_k(self, symptoms, k=3):
+        """Return the k most likely diseases with probabilities, best first."""
+        if self.best_model is None:
+            raise ValueError("Model not trained yet!")
+        vector = pd.DataFrame([[1 if s in symptoms else 0 for s in self.symptom_columns]],
+                              columns=self.symptom_columns)
+        probabilities = self.best_model.predict_proba(vector)[0]
+        order = np.argsort(probabilities)[::-1][:k]
+        labels = self.label_encoder.inverse_transform(self.best_model.classes_[order])
+        return [{'disease': str(label), 'probability': float(probabilities[i])}
+                for label, i in zip(labels, order)]
 
 # ================================
 # 3. FLASK WEB APPLICATION
@@ -385,26 +411,30 @@ class DiseasePredictor:
 
 app = Flask(__name__)
 
-# Database configuration (update with your PostgreSQL credentials)
+# Database configuration comes from the environment (see .env.example).
+# PostgreSQL is optional: without it the app runs in in-memory mode.
 DB_CONFIG = {
-    'host': 'localhost',
-    'database': 'disease_prediction',
-    'user': 'postgres',
-    'password': 'Umang@zxcv1',
-    'port': 5432
+    'host': os.environ.get('DB_HOST', 'localhost'),
+    'database': os.environ.get('DB_NAME', 'disease_prediction'),
+    'user': os.environ.get('DB_USER', 'postgres'),
+    'password': os.environ.get('DB_PASSWORD', ''),
+    'port': int(os.environ.get('DB_PORT', '5432'))
 }
 
 # Initialize components
-try:
-    db_manager = DatabaseManager(DB_CONFIG)
-    db_manager.insert_sample_data()
-    print("Database initialized successfully!")
-except Exception as e:
-    print(f"Database connection failed: {e}")
-    print("Using in-memory mode...")
-    db_manager = None
+db_manager = None
+if os.environ.get('DB_ENABLED', '1') == '1':
+    try:
+        db_manager = DatabaseManager(DB_CONFIG)
+        db_manager.insert_sample_data()
+        print("Database initialized successfully!")
+    except Exception as e:
+        print(f"Database connection failed: {e}")
+        print("Using in-memory mode...")
+        db_manager = None
 
 predictor = DiseasePredictor()
+triage_agent = TriageAgent(predictor)
 
 # HTML Template
 HTML_TEMPLATE = """
@@ -810,6 +840,23 @@ def predict():
     except Exception as e:
         return jsonify({'success': False, 'error': str(e)})
 
+@app.route('/agent/chat', methods=['POST'])
+def agent_chat():
+    """Agentic symptom triage. Body: {"messages": [{"role": "user", "content": "..."}]}"""
+    data = request.get_json(silent=True) or {}
+    if predictor.best_model is None:
+        return jsonify({'success': False, 'error': 'Model not trained yet'}), 503
+    try:
+        result = triage_agent.chat(data.get('messages', []))
+    except ValueError as e:
+        return jsonify({'success': False, 'error': str(e)}), 400
+    return jsonify({'success': True, **result.to_dict()})
+
+@app.route('/agent/status', methods=['GET'])
+def agent_status():
+    cfg = triage_agent.llm_config
+    return jsonify({'success': True, 'mode': f'llm:{cfg.model}' if cfg else 'offline'})
+
 @app.route('/train', methods=['POST'])
 def train_model():
     """Train the ML models"""
@@ -1019,7 +1066,7 @@ if __name__ == "__main__":
             
             print("Starting web server...")
             print("Access the application at: http://localhost:5000")
-            app.run(debug=True, host='0.0.0.0', port=5000)
+            app.run(debug=os.environ.get('FLASK_DEBUG') == '1', host=os.environ.get('HOST', '127.0.0.1'), port=int(os.environ.get('PORT', '5000')))
         else:
             print("Usage:")
             print("  python disease_prediction.py train  # Train model only")
@@ -1045,6 +1092,6 @@ if __name__ == "__main__":
         print("  POST /predict - Make disease prediction")
         print("  POST /train   - Retrain model")
         print("  GET  /stats   - Get prediction statistics")
-        print("\n⚠️  Note: Update DB_CONFIG with your PostgreSQL credentials")
+        print("\nOptional: set DB_* env vars for PostgreSQL, LLM_* for the agent (see .env.example)")
         
-        app.run(debug=True, host='0.0.0.0', port=5000)
+        app.run(debug=os.environ.get('FLASK_DEBUG') == '1', host=os.environ.get('HOST', '127.0.0.1'), port=int(os.environ.get('PORT', '5000')))
