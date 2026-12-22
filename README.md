@@ -6,17 +6,17 @@
 
 ## 📌 Overview
 
-This project leverages **machine learning** and **NLP** techniques to predict probable diseases based on user symptoms and provides actionable health suggestions. Designed with **FastAPI**, **Tailwind CSS**, and **scikit-learn**, it offers a user-friendly interface for fast and reliable diagnosis support.
+This project leverages **machine learning** and **NLP** techniques to predict probable diseases based on user symptoms and provides actionable health suggestions. Designed with **FastAPI**, a self-contained HTML/CSS/JavaScript page, and **scikit-learn**, it offers a user-friendly interface for fast and reliable diagnosis support.
 
 ---
 
 ## 🚀 Features
 
 - 🧠 AI/ML-powered disease prediction
-- 📊 Trained on real-world health datasets
+- 📊 Trained on generated synthetic data (a demo, not real clinical data)
 - 🔎 Symptom-based input with intelligent suggestions
 - 📋 Dynamic health recommendations
-- 📱 Responsive & modern UI with Tailwind CSS
+- 📱 Single-page UI with custom CSS, embedded in the FastAPI app
 - 🔐 Secure and efficient backend (Python + FastAPI)
 - 💾 Model loading from `.pkl` for fast predictions
 
@@ -26,11 +26,11 @@ This project leverages **machine learning** and **NLP** techniques to predict pr
 
 | Category        | Technologies Used                                   |
 |-----------------|-----------------------------------------------------|
-| **Frontend**    | HTML, Tailwind CSS, JavaScript                      |
+| **Frontend**    | HTML, custom CSS (embedded in `disease_prediction.py`), JavaScript |
 | **Backend**     | Python, FastAPI + uvicorn                           |
 | **ML Model**    | Scikit-learn, Pandas, NumPy                         |
 | **Visualization**| Matplotlib, Seaborn                                |
-| **Database (Optional)** | SQLite / PostgreSQL                         |
+| **Database (Optional)** | PostgreSQL (via psycopg2; falls back to in-memory mode) |
 | **Deployment Ready** | GitHub + Docker + CI                             |
 
 ---
