@@ -47,6 +47,54 @@ This project leverages **machine learning** and **NLP** techniques to predict pr
 
 ---
 
+## Architecture
+
+One FastAPI process (`disease_prediction.py`) serves an embedded HTML page, the prediction endpoints and the triage agent. The classifier is trained on synthetic data and PostgreSQL is optional (the app falls back to in-memory mode).
+
+```mermaid
+flowchart LR
+    User["Browser: embedded HTML page"]
+    subgraph apisg["FastAPI: disease_prediction.py"]
+        Index["GET /"]
+        Predict["POST /predict"]
+        Chat["POST /agent/chat"]
+        Status["GET /agent/status"]
+        Train["POST /train"]
+        Stats["GET /stats"]
+    end
+    subgraph mlsg["ML: DiseasePredictor"]
+        Synth["generate_synthetic_data"]
+        Models["Naive Bayes / Decision Tree / Random Forest"]
+        Shap["SHAP explanation"]
+    end
+    Pkl[("disease_model.pkl")]
+    Agent["TriageAgent: triage_agent.py"]
+    Rules["Red-flag rules and symptom extraction"]
+    LLM["Optional LLM: Groq / Gemini / OpenRouter / Ollama"]
+    PG[("PostgreSQL (optional): treatments, patient_records")]
+
+    User --> Index
+    User --> Predict
+    User --> Chat
+    Predict --> Models
+    Predict --> Shap
+    Predict -->|"fetch treatments, store record"| PG
+    Chat --> Agent
+    Agent -->|"emergency rules run first"| Rules
+    Agent -->|"predict_conditions, explain_prediction"| Models
+    Agent -.->|"if LLM_PROVIDER set"| LLM
+    Status --> Agent
+    Train --> Synth
+    Synth --> Models
+    Models -->|"save or load"| Pkl
+    Stats --> PG
+```
+
+- **API and UI**: `disease_prediction.py` (routes `/`, `/predict`, `/agent/chat`, `/agent/status`, `/train`, `/stats`; the page is the `HTML_TEMPLATE` string)
+- **Model**: `DiseasePredictor` in `disease_prediction.py` (synthetic data, three candidate classifiers, SHAP explanations, pickle save/load of `disease_model.pkl`; trained on first start or at Docker build)
+- **Triage agent**: `triage_agent.py` (`TriageAgent`, tools `list_symptoms`, `check_red_flags`, `predict_conditions`, `explain_prediction`, offline fallback when no LLM is configured)
+- **Database**: `DatabaseManager` in `disease_prediction.py` (PostgreSQL tables `symptoms`, `diseases`, `treatments`, `patient_records`, `disease_symptoms`; configured with `DB_*` env vars, disabled with `DB_ENABLED=0`)
+
 ## 🖥️ Installation
 
 ### ✅ Prerequisites
